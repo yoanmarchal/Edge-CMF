@@ -167,7 +167,15 @@ describe('P0-2 — atomicité des écritures composées', () => {
     expect(detail.status, 'le nœud ne doit pas exister du tout').toBe(404);
   });
 
-  it('ne divulgue pas le message SQLite brut sur une 500 (P1-8)', async () => {
+  /**
+   * Ce test provoquait une 500 avec un slug en double. Ce cas est désormais
+   * traduit en 409 lisible (erreur de saisie, pas panne — voir
+   * `src/constraints.ts` et `user-errors.spec.ts`) : il ne porte donc plus de
+   * référence de corrélation. L'invariant P1-8, lui, tient toujours et reste
+   * vérifié ici : aucun fragment du message SQLite ne sort. Le masquage des
+   * VRAIES 500 est couvert dans `user-errors.spec.ts`.
+   */
+  it('ne divulgue pas le message SQLite brut (P1-8)', async () => {
     await createNode({ slug: 'fuite-sql' });
     const res = await api('POST', '/api/nodes', {
       id: crypto.randomUUID(),
@@ -183,7 +191,7 @@ describe('P0-2 — atomicité des écritures composées', () => {
     expect(res.ok).toBe(false);
     const { error } = (await res.json()) as { error: string };
     expect(error).not.toMatch(/UNIQUE|constraint|SQLITE|content_nodes/i);
-    expect(error).toMatch(/référence [0-9a-f]{8}/);
+    expect(res.status).toBe(409);
   });
 });
 

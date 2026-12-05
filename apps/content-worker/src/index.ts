@@ -37,6 +37,7 @@ import {
   type FieldRow,
   type TermRow,
 } from './schema';
+import { nodeConstraintViolation } from './constraints';
 import { getTagSignature, bumpTags, buildCacheKey, tagsForRead, tagsForMutation } from './cache';
 import { chunkRows, runBatch, type DB, type Statement } from './batch';
 
@@ -323,15 +324,23 @@ const routes = app
 
     // Une seule requête pour TOUS les champs, puis regroupement en mémoire —
     // même stratégie que /api/vocabularies avec ses termes.
-    const ids = types.map((t) => t.id);
-    const rows =
-      ids.length === 0
-        ? []
-        : await db
-            .select()
-            .from(fields)
-            .where(inArray(fields.contentTypeId, ids))
-            .orderBy(asc(fields.weight), asc(fields.name));
+    //
+    // Le filtre est une SOUS-REQUÊTE, pas la liste des identifiants déjà lus :
+    // passée en paramètres liés, elle dépassait la limite de 100 de D1 dès le
+    // 101e type, et le formulaire de contenu ne se chargeait plus (règle 10).
+    // Sans `kind`, tous les types sont listés : pas de filtre du tout.
+    const rows = await db
+      .select()
+      .from(fields)
+      .where(
+        kind !== undefined
+          ? inArray(
+              fields.contentTypeId,
+              db.select({ id: contentTypes.id }).from(contentTypes).where(eq(contentTypes.kind, kind)),
+            )
+          : undefined,
+      )
+      .orderBy(asc(fields.weight), asc(fields.name));
     const defs = rows.map(rowToFieldDef);
     return c.json({
       data: types.map((t) => ({ ...t, fields: defs.filter((f) => f.contentTypeId === t.id) })),
@@ -683,6 +692,15 @@ const routes = app
       ]);
       return c.json({ success: true as const, message: 'Node créé avec succès', id: input.id }, 201);
     } catch (error) {
+      // Slug pris, terme inexistant : erreurs de saisie, pas pannes (voir
+      // constraints.ts). Le batch étant atomique, rien n'a été écrit.
+      const violation = nodeConstraintViolation(error, input.slug);
+      if (violation?.kind === 'conflict') {
+        return c.json({ success: false as const, error: violation.error }, 409);
+      }
+      if (violation?.kind === 'invalid') {
+        return c.json({ success: false as const, error: violation.error }, 400);
+      }
       const ref = reportServerError(error, {
         service: 'content-worker',
         method: 'POST',
@@ -736,22 +754,35 @@ const routes = app
       }
 
       // Mise à jour, termes et paragraphes en une transaction implicite.
-      await runBatch(db, [
-        db
-          .update(contentNodes)
-          .set({
-            ...(patch.title !== undefined ? { title: patch.title } : {}),
-            ...(patch.slug !== undefined ? { slug: patch.slug } : {}),
-            ...(patch.body !== undefined ? { body: patch.body } : {}),
-            ...(patch.contentType !== undefined ? { contentType: patch.contentType } : {}),
-            ...(patch.status !== undefined ? { status: patch.status } : {}),
-            ...(fieldsJson !== undefined ? { fieldsJson } : {}),
-            updatedAt: new Date(),
-          })
-          .where(eq(contentNodes.id, id)),
-        ...(patch.termIds !== undefined ? replaceNodeTermsStatements(db, id, patch.termIds) : []),
-        ...paragraphStatements,
-      ]);
+      try {
+        await runBatch(db, [
+          db
+            .update(contentNodes)
+            .set({
+              ...(patch.title !== undefined ? { title: patch.title } : {}),
+              ...(patch.slug !== undefined ? { slug: patch.slug } : {}),
+              ...(patch.body !== undefined ? { body: patch.body } : {}),
+              ...(patch.contentType !== undefined ? { contentType: patch.contentType } : {}),
+              ...(patch.status !== undefined ? { status: patch.status } : {}),
+              ...(fieldsJson !== undefined ? { fieldsJson } : {}),
+              updatedAt: new Date(),
+            })
+            .where(eq(contentNodes.id, id)),
+          ...(patch.termIds !== undefined ? replaceNodeTermsStatements(db, id, patch.termIds) : []),
+          ...paragraphStatements,
+        ]);
+      } catch (error) {
+        const violation = nodeConstraintViolation(error, patch.slug);
+        if (violation?.kind === 'conflict') {
+          return c.json({ success: false as const, error: violation.error }, 409);
+        }
+        if (violation?.kind === 'invalid') {
+          return c.json({ success: false as const, error: violation.error }, 400);
+        }
+        // Erreur non reconnue : vraie panne, laissée à `app.onError` (500
+        // journalisée, message masqué).
+        throw error;
+      }
       return c.json({ success: true as const, id });
     },
   )
