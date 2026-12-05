@@ -9,6 +9,15 @@ const client = contentClient();
 // transporter puis désérialiser le corps complet de chaque nœud.
 const res = await client.api.nodes.$get({ query: { fields: 'summary' } });
 const articles = res.ok ? (await res.json()).data : null;
+
+// Panne du content-worker : la page d'erreur est rendue, mais en 503. En 200,
+// le cache de pages la stockait avec un ETag, et les navigateurs recevaient
+// des 304 sur ce message d'erreur bien après le retour du service.
+if (articles === null) {
+  console.error({ event: 'home.content_fetch_failed', status: res.status });
+  Astro.response.status = 503;
+  Astro.response.headers.set('retry-after', '30');
+}
 ---
 
 <Base title="Mon CMF Edge">

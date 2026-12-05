@@ -1,5 +1,5 @@
 ---
-import { getActiveTheme } from '../lib/api';
+import { fetchActiveTheme } from '../lib/api';
 import { DEFAULT_THEME_ID } from '../lib/themes';
 
 interface Props {
@@ -11,7 +11,11 @@ const { title } = Astro.props;
 // n'en a plus besoin — et qui vit maintenant dans son propre projet
 // (apps/admin), déployé séparément. Le thème actif est résolu ici pour
 // injecter les bonnes feuilles de style natives.
-const activeTheme = await getActiveTheme();
+//
+// Le middleware l'a déjà résolu (il doit savoir AVANT le rendu si la page est
+// dégradée, pour ne pas la mettre en cache). La lecture locale n'est qu'un
+// filet pour une route qui ne passerait pas par lui.
+const activeTheme = Astro.locals.activeTheme ?? (await fetchActiveTheme()).theme;
 
 // L'admin est un déploiement Cloudflare Pages distinct : à renseigner via
 // PUBLIC_ADMIN_URL en prod (ex. "https://admin.mondomaine.com"). Par défaut,

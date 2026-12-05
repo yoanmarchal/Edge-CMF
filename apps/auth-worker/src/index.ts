@@ -14,6 +14,7 @@ import {
   reportServerError,
   serverErrorMessage,
   VERIFIED_CALLER_HEADER,
+  CLIENT_IP_HEADER,
   type UserContext,
 } from '@edge-cmf/shared-types';
 import { users } from './schema';
@@ -45,18 +46,40 @@ const app = new Hono<{ Bindings: Bindings }>();
  * ralentisseur sérieux, pas une garantie globale — un attaquant distribué
  * multiplie la limite par le nombre de POP qu'il atteint. À compléter par un
  * compteur d'échecs persistant par compte si le modèle de menace l'exige.
+ *
+ * Source inconnue (`ip === null`) : seul l'axe « compte » s'applique. Toutes
+ * les tentatives sans IP tombaient auparavant dans UNE clé commune
+ * (`login-ip:inconnue`) — et comme l'admin appelle par Service Binding, sans
+ * IP, c'était le cas de TOUTES : cinq échecs de n'importe qui bloquaient la
+ * connexion de tout le back-office pendant une minute.
  */
 async function loginAllowed(
   limiter: RateLimitBinding | undefined,
   email: string,
-  ip: string,
+  ip: string | null,
 ): Promise<boolean> {
   if (limiter === undefined) return true;
   const [byAccount, bySource] = await Promise.all([
     limiter.limit({ key: `login:${email}` }),
-    limiter.limit({ key: `login-ip:${ip}` }),
+    ip !== null ? limiter.limit({ key: `login-ip:${ip}` }) : Promise.resolve({ success: true }),
   ]);
   return byAccount.success && bySource.success;
+}
+
+/**
+ * IP du client à l'origine d'une tentative de connexion.
+ *
+ * L'en-tête interne de l'admin d'abord (`CLIENT_IP_HEADER`) : par Service
+ * Binding, `cf-connecting-ip` n'est pas celui du navigateur. Puis
+ * `cf-connecting-ip`, pour un appel direct. Validé comme adresse IP : une
+ * valeur arbitraire ne doit pas pouvoir fabriquer des clés de limitation.
+ */
+function clientIp(header: (name: string) => string | undefined): string | null {
+  for (const name of [CLIENT_IP_HEADER, 'cf-connecting-ip']) {
+    const parsed = z.string().ip().safeParse(header(name));
+    if (parsed.success) return parsed.data;
+  }
+  return null;
 }
 
 async function extractUser(
@@ -191,7 +214,7 @@ const routes = app
     // Le freinage passe AVANT la lecture en base : sans lui, chaque tentative
     // — y compris la millionième d'un bruteforce — coûtait une requête D1 et
     // 100 000 itérations PBKDF2, aux frais du service.
-    const source = c.req.header('cf-connecting-ip') ?? 'inconnue';
+    const source = clientIp((n) => c.req.header(n));
     if (!(await loginAllowed(c.env.LOGIN_RL, email, source))) {
       return c.json(
         { success: false as const, error: 'Trop de tentatives — réessayez dans une minute' },

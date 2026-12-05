@@ -35,6 +35,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   droits: "Droits insuffisants : vous n'avez pas accès à cette section.",
   identifiants: 'Email ou mot de passe incorrect.',
   validation: 'Email ou mot de passe au format invalide.',
+  tentatives: 'Trop de tentatives de connexion. Réessayez dans une minute.',
 };
 
 const FALLBACK: Record<FlashKind, string> = {

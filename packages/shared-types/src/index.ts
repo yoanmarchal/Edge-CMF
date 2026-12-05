@@ -316,6 +316,21 @@ export type JwtPayload = z.infer<typeof jwtPayloadSchema>;
  */
 export const VERIFIED_CALLER_HEADER = 'x-cmf-verified-caller';
 
+/**
+ * En-tête interne admin → auth-worker : IP du navigateur à l'origine d'une
+ * tentative de connexion, pour le freinage par source.
+ *
+ * Nécessaire parce qu'un appel par Service Binding n'arrive PAS avec le
+ * `cf-connecting-ip` du client : l'auth-worker ne voyait aucune IP, et toutes
+ * les tentatives partageaient la même clé de limitation. Cinq échecs de
+ * n'importe qui bloquaient alors la connexion de tout le back-office.
+ *
+ * L'admin lit `cf-connecting-ip` sur SA requête entrante — posé par Cloudflare,
+ * non falsifiable par le client — et ne relaie jamais cet en-tête-ci depuis le
+ * navigateur.
+ */
+export const CLIENT_IP_HEADER = 'x-cmf-client-ip';
+
 // ---------------------------------------------------------------------------
 // Médias (media-worker — stockage R2, métadonnées en customMetadata)
 // ---------------------------------------------------------------------------

@@ -21,11 +21,28 @@ export function contentClient() {
 }
 
 /**
+ * Thème résolu, et s'il l'a été en mode dégradé (repli sur le thème natif).
+ *
+ * `degraded` existe pour le cache de pages : une page rendue avec le thème de
+ * repli ne doit être ni mise en cache ni porter d'ETag. Sinon la panne
+ * passagère resterait figée — le navigateur obtiendrait des 304 sur la page
+ * au mauvais thème jusqu'à la prochaine modification des réglages.
+ */
+export interface ActiveTheme {
+  readonly theme: string;
+  readonly degraded: boolean;
+}
+
+/**
  * Thème actif du front, résolu en SSR (cahier : le front garde du SSR, pas
  * l'admin). Lecture tolérante : si le content-worker est indisponible, on
  * retombe sur le thème natif plutôt que de casser le rendu public.
+ *
+ * Appelée par le MIDDLEWARE, avant le rendu, et non plus par `Base.astro` :
+ * le rendu étant streamé, le middleware ne pouvait pas savoir à temps que la
+ * page était dégradée — les en-têtes (ETag, cache) étaient déjà partis.
  */
-export async function getActiveTheme(): Promise<string> {
+export async function fetchActiveTheme(): Promise<ActiveTheme> {
   try {
     const res = await contentClient().api.settings[':key'].$get({
       param: { key: THEME_SETTING_KEY },
@@ -35,12 +52,12 @@ export async function getActiveTheme(): Promise<string> {
       // content-worker en panne se manifestait uniquement par un site qui
       // repasse au thème par défaut, sans la moindre trace.
       console.error({ event: 'theme.fetch_failed', status: res.status });
-      return resolveTheme(null);
+      return { theme: resolveTheme(null), degraded: true };
     }
     const { data } = await res.json();
-    return resolveTheme(data.value);
+    return { theme: resolveTheme(data.value), degraded: false };
   } catch (error: unknown) {
     console.error({ event: 'theme.fetch_threw', error: String(error) });
-    return resolveTheme(null);
+    return { theme: resolveTheme(null), degraded: true };
   }
 }

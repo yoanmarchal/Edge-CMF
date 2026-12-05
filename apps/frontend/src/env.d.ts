@@ -91,3 +91,14 @@ declare module 'cloudflare:workers' {
    */
   export function waitUntil(promise: Promise<unknown>): void;
 }
+
+/**
+ * Données posées par le middleware pour le rendu.
+ * `activeTheme` est résolu AVANT le rendu : le middleware doit savoir si la
+ * page sera dégradée (thème de repli) avant que ses en-têtes ne partent.
+ */
+declare namespace App {
+  interface Locals {
+    activeTheme?: string;
+  }
+}

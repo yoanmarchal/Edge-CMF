@@ -7,14 +7,14 @@ import { Button } from '../islands/lib/ui';
 import { getSessionUser } from '../lib/session';
 import { LogIn } from 'lucide-preact';
 
-const session = await getSessionUser(Astro.cookies);
+const session = await getSessionUser(Astro.cookies, Astro.request);
 ---
 
 {session === null ? (
   <Login title="Connexion — CMF Edge Admin">
     <h1>Administration</h1>
     {/* Même mécanisme que dans AdminShell : les échecs de connexion arrivent
-        en `?error=identifiants|validation` depuis /api/login. */}
+        en `?error=identifiants|validation|tentatives` depuis /api/login. */}
     <Flash />
     <form method="post" action="/api/login" class="stack">
       <label class="field">

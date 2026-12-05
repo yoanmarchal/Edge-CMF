@@ -1,5 +1,6 @@
 import { defineMiddleware } from 'astro:middleware';
 import { env, waitUntil } from 'cloudflare:workers';
+import { fetchActiveTheme } from './lib/api';
 
 /**
  * Page cache à la Drupal pour le site public (100 % anonyme, pas de session) :
@@ -86,6 +87,9 @@ function applySecurityHeaders(headers: Headers): void {
  */
 const VERSION_TTL_MS = 30_000;
 
+/** `cacheTtl` des lectures KV de versions : le minimum de la plateforme. */
+const KV_CACHE_TTL_S = 30;
+
 /** Mémoïsation PAR TAG : une entrée fraîche n'est pas relue parce qu'une autre a expiré. */
 const versionCache = new Map<Tag, { value: string; at: number }>();
 
@@ -115,8 +119,14 @@ async function tagVersions(tags: readonly Tag[]): Promise<Map<Tag, string>> {
   if (stale.length > 0) {
     // `cacheTtl` demande à KV de garder la valeur dans le POP : lecture
     // d'origine évitée pour les isolats qui se réveillent au même endroit.
+    //
+    // 30 s, le minimum accepté — et pas davantage. Cette valeur s'AJOUTE au
+    // micro-cache d'isolat ci-dessus : à 300 s, une publication pouvait mettre
+    // plus de cinq minutes à apparaître (ETag et clé de cache calculés sur
+    // l'ancienne version), alors que tout le reste du projet raisonne sur
+    // une fraîcheur de l'ordre de la minute.
     const read = await Promise.all(
-      stale.map((t) => env.CACHE_KV.get(`cache-tag:${t}`, { cacheTtl: 300 })),
+      stale.map((t) => env.CACHE_KV.get(`cache-tag:${t}`, { cacheTtl: KV_CACHE_TTL_S })),
     );
     stale.forEach((t, i) => versionCache.set(t, { value: read[i] ?? '0', at: now }));
   }
@@ -197,7 +207,27 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return out;
   }
 
+  // Thème résolu ICI, avant le rendu, et non dans `Base.astro` : le rendu est
+  // streamé, donc une fois `next()` revenu les en-têtes sont décidés. Il faut
+  // savoir AVANT si la page sera dégradée.
+  const { theme, degraded } = await fetchActiveTheme();
+  context.locals.activeTheme = theme;
+
   const res = await next();
+
+  // Page rendue en mode dégradé (content-worker indisponible pour les
+  // réglages) : servie au visiteur, mais ni mise en cache ni dotée d'un ETag.
+  // Sinon la panne passagère restait figée — 304 sur la page au thème de
+  // repli jusqu'à la prochaine modification des réglages.
+  if (degraded) {
+    const headers = new Headers(res.headers);
+    headers.set('cache-control', 'no-store');
+    headers.delete('etag');
+    applySecurityHeaders(headers);
+    headers.set('x-page-cache', 'bypass-degraded');
+    return new Response(res.body, { status: res.status, headers });
+  }
+
   // Les pages 200 ne sont mises en cache que si elles sont du HTML (pas les
   // endpoints). Les 404, eux, sont souvent du texte brut (`[slug].astro`).
   const isHtml = (res.headers.get('content-type') ?? '').includes('text/html');
