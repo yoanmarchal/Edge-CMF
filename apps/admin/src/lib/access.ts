@@ -68,11 +68,6 @@ export function accessConfig(env: Record<string, unknown>): AccessConfig | null 
   return { teamDomain, aud };
 }
 
-/** Charge utile minimale attendue dans l'assertion Access. */
-interface AccessClaims {
-  readonly email: string;
-}
-
 function readEmail(payload: unknown): string | null {
   if (typeof payload !== 'object' || payload === null) return null;
   const email = (payload as { email?: unknown }).email;

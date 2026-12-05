@@ -1,4 +1,4 @@
-import { CircleCheck, CircleDashed, Plus, Trash2 } from 'lucide-preact';
+import { CircleCheck, CircleDashed, Plus } from 'lucide-preact';
 import { api, type AdminNode, type ContentTypeSummary } from './lib/contract';
 import { useMutation, useResource } from './lib/hooks';
 import { AsyncView, Button, DataTable, IconLabel, Notice, RemoveButton } from './lib/ui';

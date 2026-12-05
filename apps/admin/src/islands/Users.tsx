@@ -1,4 +1,4 @@
-import { Trash2, UserPlus } from 'lucide-preact';
+import { UserPlus } from 'lucide-preact';
 import { api, type AdminUser, type Role } from './lib/contract';
 import { useMutation, useResource } from './lib/hooks';
 import { AsyncView, Button, DataTable, Notice, RemoveButton } from './lib/ui';
