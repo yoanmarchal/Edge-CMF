@@ -19,10 +19,11 @@ service = "content-worker"
 # Diffusion publique des médias : le bucket R2 est binder DIRECTEMENT ici, en
 # lecture seule, au lieu de reproxier vers media-worker.
 #
-# Pourquoi : `/media/*` coûtait DEUX invocations de Worker par fichier (le front
-# puis le media-worker via Service Binding), et autant pour chaque résolution de
-# version au rendu SSR. Sur le plan gratuit (100 000 requêtes/jour), les images
-# consommaient le budget deux fois plus vite que nécessaire.
+# Pourquoi : un saut interne de moins par fichier servi et par résolution de
+# version au rendu SSR — moins de latence, moins de CPU (celui du second isolat
+# est facturé), une sous-requête de moins. PAS de requêtes facturées en moins en
+# forfait Standard : un appel par Service Binding n'y est pas compté comme une
+# requête supplémentaire (grille tarifaire Workers).
 #
 # La logique de diffusion n'est pas dupliquée : elle vit dans
 # `@edge-cmf/media-worker/serve`, partagée par les deux consommateurs. Les

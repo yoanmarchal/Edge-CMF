@@ -124,6 +124,36 @@ async function tagVersions(tags: readonly Tag[]): Promise<Map<Tag, string>> {
   return new Map(tags.map((t): [Tag, string] => [t, versionCache.get(t)?.value ?? '0']));
 }
 
+/**
+ * `Cache-Control` envoyé au NAVIGATEUR : il revalide à chaque visite (304 via
+ * l'ETag), sans quoi une mutation ne lui parviendrait qu'à expiration.
+ */
+const BROWSER_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+
+/**
+ * Durée de vie de la copie dans le cache EDGE.
+ *
+ * La copie stockée portait le `Cache-Control` du navigateur (`max-age=0`) :
+ * la Cache API la considérait donc expirée dès l'écriture, et AUCUNE page ne
+ * sortait jamais du cache — chaque visite payait un rendu SSR complet.
+ *
+ * La clé de cache est versionnée par la signature des tags : une mutation
+ * invalide l'entrée sans attendre ce délai. Il ne borne que le cas d'une
+ * invalidation perdue (une écriture KV par seconde et par clé, P1-2), d'où la
+ * même valeur que le `s-maxage` du content-worker — à rallonger avec lui.
+ */
+const EDGE_CACHE_CONTROL = 'public, s-maxage=60';
+
+/**
+ * Statuts mis en cache edge. Le 404 y est : robots et liens morts redemandent
+ * sans cesse les mêmes adresses, et chaque 404 coûtait un rendu complet plus
+ * un appel au content-worker. Sans risque de servir un 404 périmé : la
+ * publication d'un contenu fait avancer le tag `content`, donc change la clé.
+ *
+ * Limite assumée : une adresse aléatoire demandée UNE fois n'en profite pas.
+ */
+const CACHEABLE_STATUSES: ReadonlySet<number> = new Set([200, 404]);
+
 async function signatureFor(pathname: string): Promise<string> {
   const tags = tagsForPath(pathname);
   const versions = await tagVersions(tags);
@@ -160,25 +190,33 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const cached = await cache.match(cacheKey);
   if (cached !== undefined) {
     const out = new Response(cached.body, cached);
+    // La copie stockée porte le `s-maxage` du cache edge : il ne doit pas
+    // atteindre le navigateur.
+    out.headers.set('cache-control', BROWSER_CACHE_CONTROL);
     out.headers.set('x-page-cache', 'hit');
     return out;
   }
 
   const res = await next();
-  if (res.status !== 200 || !(res.headers.get('content-type') ?? '').includes('text/html')) {
+  // Les pages 200 ne sont mises en cache que si elles sont du HTML (pas les
+  // endpoints). Les 404, eux, sont souvent du texte brut (`[slug].astro`).
+  const isHtml = (res.headers.get('content-type') ?? '').includes('text/html');
+  if (!CACHEABLE_STATUSES.has(res.status) || (res.status === 200 && !isHtml)) {
     return res;
   }
+  const status = res.status;
 
   const headers = new Headers(res.headers);
-  headers.set('etag', etag);
-  headers.set('cache-control', 'public, max-age=0, must-revalidate');
+  // Pas d'ETag sur un 404 : un 304 n'a de sens que pour une ressource qui existe.
+  if (status === 200) headers.set('etag', etag);
+  headers.set('cache-control', BROWSER_CACHE_CONTROL);
   headers.set('vary', 'Accept-Encoding');
   applySecurityHeaders(headers);
 
   // La copie destinée au cache est un CLONE du flux : le HTML n'est plus
   // bufferisé par un `await res.text()`, qui supprimait le streaming SSR
   // d'Astro et repoussait d'autant le premier octet.
-  const out = new Response(res.body, { status: 200, headers });
+  const out = new Response(res.body, { status, headers });
   const toStore = out.clone();
 
   // La Cache API refuse par exception une réponse porteuse de `Set-Cookie`.
@@ -187,12 +225,13 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // de la copie stockée plutôt que d'attendre l'incident.
   const storable = new Headers(headers);
   storable.delete('set-cookie');
+  storable.set('cache-control', EDGE_CACHE_CONTROL);
 
   // `waitUntil` au lieu d'un `await` : l'écriture dans le cache edge ne
   // s'ajoute plus au temps de réponse.
   waitUntil(
     cache
-      .put(cacheKey, new Response(toStore.body, { status: 200, headers: storable }))
+      .put(cacheKey, new Response(toStore.body, { status, headers: storable }))
       .catch((error: unknown) => {
         console.error({ event: 'page_cache.put_failed', path: url.pathname, error: String(error) });
       }),

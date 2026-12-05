@@ -26,7 +26,7 @@ interface InternalKV {
 
 /**
  * R2 en LECTURE SEULE. Le front binde le bucket pour servir `/media/*` sans
- * passer par le media-worker (une invocation de Worker économisée par fichier),
+ * passer par le media-worker (un saut interne de moins par fichier),
  * mais il n'a aucun moyen d'écrire : ni `put`, ni `delete` dans ce type. Les
  * mutations restent l'apanage du media-worker, appelé par l'admin.
  *

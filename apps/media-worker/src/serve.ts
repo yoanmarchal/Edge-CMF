@@ -1,16 +1,21 @@
 /**
  * Diffusion d'un objet R2 en HTTP — ETag/304, Range/416, cache edge versionné.
  *
- * Ce module est PARTAGÉ entre le media-worker et le front public. Pourquoi :
- * le front exposait `/media/*` en reproxiant vers le media-worker par Service
- * Binding, ce qui coûtait DEUX invocations de Worker par fichier servi. Sur le
- * plan gratuit (100 000 requêtes par jour), les images consommaient ainsi le
- * budget deux fois plus vite que nécessaire.
+ * Ce module est PARTAGÉ entre le media-worker et le front public. Le front
+ * exposait `/media/*` en reproxiant vers le media-worker par Service Binding ;
+ * il lit désormais le bucket R2 directement et appelle cette fonction.
  *
- * En bindant le bucket R2 directement sur le front et en appelant cette
- * fonction, on retombe à une invocation — sans dupliquer la logique de
- * diffusion, qui est la partie délicate (bornes de Range, revalidation
- * conditionnelle, clé de cache versionnée par ETag).
+ * Ce que ça économise : un saut interne par fichier servi — la latence et le
+ * CPU d'un second isolat (routage Hono, recopie des en-têtes), plus une
+ * sous-requête sur le plafond de 32 invocations par requête. Ce que ça
+ * n'économise PAS en forfait Standard : des requêtes facturées. Selon la grille
+ * Cloudflare, un appel par Service Binding n'est pas compté comme une requête
+ * supplémentaire, seul le CPU des deux Workers l'est. La documentation ne dit
+ * rien du forfait gratuit sur ce point.
+ *
+ * La logique de diffusion n'est pas dupliquée : c'est la partie délicate
+ * (bornes de Range, revalidation conditionnelle, clé de cache versionnée par
+ * ETag), elle n'existe qu'ici.
  *
  * Volontairement agnostique du runtime : aucune dépendance à Hono ni au
  * contexte d'exécution. `waitUntil` est injecté par l'appelant, qui seul sait

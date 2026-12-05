@@ -68,9 +68,9 @@ export async function versionedMediaUrl(path: string): Promise<string> {
 
   const key = path.replace(/^\/media\//, '');
   try {
-    // `head()` R2 direct au lieu d'un aller-retour vers le media-worker : une
-    // invocation de Worker économisée par média distinct, sur un chemin qui
-    // n'avait besoin que d'un horodatage.
+    // `head()` R2 direct au lieu d'un aller-retour vers le media-worker : un
+    // saut interne de moins par média distinct, sur un chemin qui n'avait
+    // besoin que d'un horodatage.
     const meta = await env.MEDIA.head(key);
     if (meta === null) {
       console.error({ event: 'media.version_lookup_failed', key });

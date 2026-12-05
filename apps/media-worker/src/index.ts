@@ -11,8 +11,8 @@ import {
   type MediaItem,
   type MediaListResult,
 } from '@edge-cmf/shared-types';
-// Diffusion partagée avec le front public (qui binde le même bucket R2 et
-// évite ainsi une seconde invocation de Worker par fichier servi).
+// Diffusion partagée avec le front public, qui binde le même bucket R2 et lit
+// les fichiers sans passer par ce worker.
 import { serveMediaObject } from './serve';
 
 type Bindings = {

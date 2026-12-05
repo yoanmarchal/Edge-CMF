@@ -12,8 +12,19 @@ if (slug === undefined || !/^[a-z0-9-]+$/.test(slug)) {
 const client = contentClient();
 const res = await client.api.nodes[':slug'].$get({ param: { slug } });
 
-if (!res.ok) {
+if (res.status === 404) {
   return new Response('Page non trouvée', { status: 404 });
+}
+if (!res.ok) {
+  // Panne du content-worker, pas une page absente. Distinguer les deux compte
+  // depuis que les 404 sont mis en cache edge : une erreur passagère déguisée
+  // en 404 aurait été servie comme « page introuvable » pendant toute la durée
+  // de vie du cache. Un 503 n'est jamais mis en cache.
+  console.error({ event: 'page.content_fetch_failed', slug, status: res.status });
+  return new Response('Service momentanément indisponible', {
+    status: 503,
+    headers: { 'retry-after': '30' },
+  });
 }
 const { data: node } = await res.json();
 const fieldEntries = Object.entries(node.fields);

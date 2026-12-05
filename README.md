@@ -18,8 +18,10 @@ apps/frontend ──R2 direct (lecture seule)──▶ edge-cmf-media
 ```
 
 `apps/frontend` binde le bucket R2 **directement** pour servir `/media/*` : le
-reproxy vers `media-worker` coûtait une seconde invocation de Worker par fichier,
-soit le poste le plus lourd du budget de requêtes. La logique de diffusion
+reproxy vers `media-worker` ajoutait un saut interne par fichier (latence et CPU
+d'un second isolat). Ce n'est pas une économie de requêtes facturées : en
+forfait Standard, un appel par Service Binding n'est pas compté comme une
+requête supplémentaire. La logique de diffusion
 (ETag/304, Range/416, cache versionné) n'est pas dupliquée — elle vit dans
 `@edge-cmf/media-worker/serve`, partagée par les deux. Les écritures (upload,
 remplacement, suppression) restent l'apanage exclusif du `media-worker`, appelé
