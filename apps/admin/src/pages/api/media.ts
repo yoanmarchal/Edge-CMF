@@ -47,7 +47,7 @@ export const GET = read('session', async ({ url }) => {
  * existant si `?key=` est fourni (édition sur place, même clé publique).
  */
 export const POST: APIRoute = async ({ request, cookies, url }) => {
-  const auth = await requireApiSession(cookies, { writeOnly: true });
+  const auth = await requireApiSession(cookies, request, { writeOnly: true });
   if (auth instanceof Response) return auth;
 
   const contentType = request.headers.get('content-type') ?? '';
@@ -85,7 +85,7 @@ export const POST: APIRoute = async ({ request, cookies, url }) => {
 
 /** Mise à jour du texte alternatif : { key, alt }. */
 export const PUT: APIRoute = async ({ request, cookies }) => {
-  const auth = await requireApiSession(cookies, { writeOnly: true });
+  const auth = await requireApiSession(cookies, request, { writeOnly: true });
   if (auth instanceof Response) return auth;
 
   const parsed = z
@@ -101,8 +101,8 @@ export const PUT: APIRoute = async ({ request, cookies }) => {
   );
 };
 
-export const DELETE: APIRoute = async ({ cookies, url }) => {
-  const auth = await requireApiSession(cookies, { writeOnly: true });
+export const DELETE: APIRoute = async ({ cookies, url, request }) => {
+  const auth = await requireApiSession(cookies, request, { writeOnly: true });
   if (auth instanceof Response) return auth;
 
   const key = keySchema.safeParse(url.searchParams.get('key'));

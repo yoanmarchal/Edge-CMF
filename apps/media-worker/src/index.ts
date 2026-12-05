@@ -11,6 +11,9 @@ import {
   type MediaItem,
   type MediaListResult,
 } from '@edge-cmf/shared-types';
+// Diffusion partagée avec le front public (qui binde le même bucket R2 et
+// évite ainsi une seconde invocation de Worker par fichier servi).
+import { serveMediaObject } from './serve';
 
 type Bindings = {
   MEDIA: R2Bucket;
@@ -102,23 +105,6 @@ function toMediaItem(obj: R2Object): MediaItem {
   };
 }
 
-/**
- * En-têtes de diffusion. Les fichiers sont REMPLAÇABLES sur place (édition),
- * donc pas d'`immutable` aveugle : revalidation ETag côté navigateur
- * (max-age court + stale-while-revalidate), le gros du travail étant fait
- * par le cache edge interne versionné par ETag (voir route file).
- */
-function serveHeaders(obj: R2Object): Headers {
-  const headers = new Headers();
-  obj.writeHttpMetadata(headers);
-  headers.set('etag', obj.httpEtag);
-  headers.set('cache-control', 'public, max-age=300, stale-while-revalidate=86400');
-  // Un SVG peut embarquer du script : neutralisé même servi inline.
-  headers.set('x-content-type-options', 'nosniff');
-  headers.set('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'");
-  return headers;
-}
-
 // ---------------------------------------------------------------------------
 // Routes (chaînées : le type MediaAPI alimente les clients RPC hono/client)
 // ---------------------------------------------------------------------------
@@ -196,70 +182,13 @@ const routes = app
   // versionné : la clé de cache inclut l'ETag R2, donc un remplacement de
   // fichier invalide instantanément l'ancienne entrée (même principe que
   // l'invalidation par version du content-worker, cahier §3.3).
-  .get('/api/media/file/:key{.+}', async (c) => {
-    const key = c.req.param('key');
-    const meta = await c.env.MEDIA.head(key);
-    if (meta === null) return c.json({ success: false as const, error: 'Média introuvable' }, 404);
-
-    const headers = serveHeaders(meta);
-    // URL versionnée (`?v=` estampillé au rendu SSR, façon itok Drupal) :
-    // chaque version a une URL unique → cache immuable sans risque.
-    if (c.req.query('v') !== undefined) {
-      headers.set('cache-control', 'public, max-age=31536000, immutable');
-    }
-
-    // Revalidation navigateur : 304 sans corps ni lecture R2.
-    const ifNoneMatch = c.req.header('if-none-match');
-    if (ifNoneMatch !== undefined && stripEtag(ifNoneMatch) === stripEtag(meta.httpEtag)) {
-      return new Response(null, { status: 304, headers });
-    }
-
-    // Requêtes Range : streaming direct depuis R2, hors cache.
-    const parsed = parseRange(c.req.header('range'), meta.size);
-    if (parsed.kind === 'unsatisfiable') {
-      // 416 avec `Content-Range: bytes */<taille>` : c'est cette réponse qui
-      // permet au client de se recaler. Auparavant, R2 levait et le client
-      // recevait une 500.
-      headers.set('content-range', `bytes */${meta.size}`);
-      return new Response(null, { status: 416, headers });
-    }
-    if (parsed.kind === 'range') {
-      const { range } = parsed;
-      const partial = await c.env.MEDIA.get(key, { range });
-      if (partial === null || partial.body === null) {
-        return c.json({ success: false as const, error: 'Média introuvable' }, 404);
-      }
-      const end =
-        range.length !== undefined ? range.offset + range.length - 1 : meta.size - 1;
-      headers.set('content-range', `bytes ${range.offset}-${end}/${meta.size}`);
-      headers.set('content-length', String(end - range.offset + 1));
-      return new Response(partial.body, { status: 206, headers });
-    }
-
-    // Cache edge (API Cache Workers), versionné par ETag.
-    const cache = caches.default;
-    const cacheKey = new Request(`https://media-cache.interne/${encodeURI(key)}?etag=${stripEtag(meta.httpEtag)}`);
-    const cached = await cache.match(cacheKey);
-    if (cached !== undefined) {
-      const out = new Response(cached.body, cached);
-      out.headers.set('accept-ranges', 'bytes');
-      out.headers.set('x-media-cache', 'hit');
-      return out;
-    }
-
-    const obj = await c.env.MEDIA.get(key);
-    if (obj === null || obj.body === null) {
-      return c.json({ success: false as const, error: 'Média introuvable' }, 404);
-    }
-    const res = new Response(obj.body, { status: 200, headers });
-    c.executionCtx.waitUntil(
-      cache.put(cacheKey, res.clone()).catch((error: unknown) => {
-        console.error({ event: 'media.cache_put_failed', key, error: String(error) });
-      }),
-    );
-    res.headers.set('accept-ranges', 'bytes');
-    return res;
-  })
+  .get('/api/media/file/:key{.+}', async (c) =>
+    serveMediaObject(c.env.MEDIA, c.req.param('key'), c.req.raw, {
+      waitUntil: (p) => c.executionCtx.waitUntil(p),
+      notFound: () =>
+        Response.json({ success: false as const, error: 'Média introuvable' }, { status: 404 }),
+    }),
+  )
 
   // Remplacement du fichier d'un média existant (édition) : même clé — les
   // contenus qui référencent `/media/<clé>` restent valides —, métadonnées
@@ -338,64 +267,6 @@ const routes = app
     return c.json({ success: true as const, key });
   });
 
-// ---------------------------------------------------------------------------
-// Range HTTP : forme simple `bytes=start-end` (suffisant pour <video>/<audio>)
-// ---------------------------------------------------------------------------
-
-/**
- * Résultat d'analyse d'un en-tête `Range`.
- * `unsatisfiable` déclenche un 416, distinct d'un en-tête simplement absent ou
- * non géré — que la spécification demande de traiter comme une requête pleine.
- */
-type RangeResult =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'unsatisfiable' }
-  | { readonly kind: 'range'; readonly range: { offset: number; length?: number } };
-
-/**
- * Analyse `Range`, formes `bytes=début-fin`, `bytes=début-` et `bytes=-N`.
- *
- * L'ancienne version ne gérait que les deux premières et ne validait pas les
- * bornes : un `bytes=-500` (les N derniers octets, émis par plusieurs lecteurs
- * vidéo) et un décalage au-delà de la taille du fichier passaient tels quels à
- * R2, qui levait — soit une 500 sur une requête pourtant légitime.
- *
- * Le multi-range (`bytes=0-99,200-299`) n'est volontairement pas géré : la
- * spécification autorise à l'ignorer et à répondre 200 avec le corps complet,
- * ce que fait `kind: 'none'`.
- */
-export function parseRange(header: string | undefined, size: number): RangeResult {
-  if (header === undefined) return { kind: 'none' };
-
-  // Suffixe : les N derniers octets.
-  const suffix = /^bytes=-(\d+)$/.exec(header);
-  if (suffix?.[1] !== undefined) {
-    const n = Number(suffix[1]);
-    if (n === 0) return { kind: 'unsatisfiable' };
-    const length = Math.min(n, size);
-    return { kind: 'range', range: { offset: size - length, length } };
-  }
-
-  const m = /^bytes=(\d+)-(\d*)$/.exec(header);
-  if (m?.[1] === undefined) return { kind: 'none' };
-
-  const offset = Number(m[1]);
-  if (offset >= size) return { kind: 'unsatisfiable' };
-
-  const rawEnd = m[2] !== undefined && m[2] !== '' ? Number(m[2]) : undefined;
-  if (rawEnd === undefined) {
-    // Sans borne de fin : lecture jusqu'à la fin de l'objet (R2Range).
-    return { kind: 'range', range: { offset } };
-  }
-  if (rawEnd < offset) return { kind: 'unsatisfiable' };
-  // Une borne de fin au-delà du fichier est tronquée, pas rejetée (RFC 9110).
-  const end = Math.min(rawEnd, size - 1);
-  return { kind: 'range', range: { offset, length: end - offset + 1 } };
-}
-
-function stripEtag(value: string): string {
-  return value.replace(/^W\//, '').replace(/^"|"$/g, '');
-}
 
 app.onError((err, c) => {
   const ref = reportServerError(err, {

@@ -15,15 +15,57 @@ interface InternalFetcher {
  * typé contre ce namespace global `Cloudflare.Env` (et non plus un `Env`
  * local threadé à travers `locals`).
  */
-/** Interface minimale d'un namespace KV (lecture seule côté front). */
+/**
+ * Interface minimale d'un namespace KV (lecture seule côté front).
+ * `cacheTtl` demande à KV de conserver la valeur dans le POP — minimum 30 s
+ * imposé par la plateforme.
+ */
 interface InternalKV {
-  get(key: string): Promise<string | null>;
+  get(key: string, options?: { cacheTtl?: number }): Promise<string | null>;
+}
+
+/**
+ * R2 en LECTURE SEULE. Le front binde le bucket pour servir `/media/*` sans
+ * passer par le media-worker (une invocation de Worker économisée par fichier),
+ * mais il n'a aucun moyen d'écrire : ni `put`, ni `delete` dans ce type. Les
+ * mutations restent l'apanage du media-worker, appelé par l'admin.
+ *
+ * Déclarations minimales, comme pour le reste de ce fichier : importer
+ * `@cloudflare/workers-types` ici redéfinirait `Request`/`Response`/`fetch` dans
+ * une saveur workerd qui entre en conflit avec la lib DOM utilisée par Astro.
+ */
+interface R2HTTPMetadata {
+  contentType?: string;
+}
+
+interface R2Range {
+  offset: number;
+  length?: number;
+}
+
+declare abstract class R2Object {
+  readonly key: string;
+  readonly size: number;
+  readonly uploaded: Date;
+  readonly httpEtag: string;
+  readonly httpMetadata?: R2HTTPMetadata;
+  readonly customMetadata?: Record<string, string>;
+  writeHttpMetadata(headers: Headers): void;
+}
+
+declare abstract class R2ObjectBody extends R2Object {
+  readonly body: ReadableStream | null;
+}
+
+interface ReadOnlyR2Bucket {
+  head(key: string): Promise<R2Object | null>;
+  get(key: string, options?: { range?: R2Range }): Promise<R2ObjectBody | null>;
 }
 
 declare namespace Cloudflare {
   interface Env {
     readonly CONTENT_WORKER: InternalFetcher;
-    readonly MEDIA_WORKER: InternalFetcher;
+    readonly MEDIA: ReadOnlyR2Bucket;
     readonly CACHE_KV: InternalKV;
   }
 }

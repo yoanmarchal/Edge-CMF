@@ -21,6 +21,7 @@
  */
 import type { APIRoute } from 'astro';
 import type { z } from 'zod';
+import { VERIFIED_CALLER_HEADER } from '@edge-cmf/shared-types';
 import { proxyResponse } from './api';
 import { requireApiSession, type Session } from './session';
 
@@ -46,9 +47,20 @@ export interface RouteContext {
   readonly url: URL;
 }
 
-/** En-tête d'authentification pour les workers qui refont la vérification. */
-export function bearer(session: Session): { Authorization: string } {
-  return { Authorization: `Bearer ${session.token}` };
+/**
+ * En-têtes qui identifient l'appelant auprès des workers qui refont la
+ * vérification (auth-worker, gestion des comptes).
+ *
+ * En mode Access il n'existe pas de JWT applicatif : on transmet l'identifiant
+ * du compte, déjà authentifié (assertion Access signée) et résolu en base par
+ * `getSessionUser`. L'auth-worker relit alors le rôle en base. Cet en-tête n'est
+ * jamais repris de la requête du navigateur : il est construit ici, à partir
+ * d'une session déjà vérifiée.
+ */
+export function callerHeaders(session: Session): Record<string, string> {
+  return session.credential.kind === 'jwt'
+    ? { Authorization: `Bearer ${session.credential.token}` }
+    : { [VERIFIED_CALLER_HEADER]: session.user.sub };
 }
 
 /** Route de lecture : garde d'accès, puis le handler. */
@@ -56,8 +68,8 @@ export function read(
   level: AuthLevel,
   handler: (ctx: RouteContext) => Promise<Response>,
 ): APIRoute {
-  return async ({ cookies, url }) => {
-    const auth = await requireApiSession(cookies, AUTH_OPTIONS[level]);
+  return async ({ cookies, url, request }) => {
+    const auth = await requireApiSession(cookies, request, AUTH_OPTIONS[level]);
     if (auth instanceof Response) return auth;
     return handler({ session: auth, url });
   };
@@ -93,7 +105,7 @@ export function mutation<S extends z.ZodTypeAny>(
  */
 export function mutations(level: AuthLevel, actions: Readonly<Record<string, Mutation>>): APIRoute {
   return async ({ cookies, request, url }) => {
-    const auth = await requireApiSession(cookies, AUTH_OPTIONS[level]);
+    const auth = await requireApiSession(cookies, request, AUTH_OPTIONS[level]);
     if (auth instanceof Response) return auth;
 
     let body: unknown;

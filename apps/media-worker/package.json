@@ -5,7 +5,8 @@
   "type": "module",
   "main": "src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./serve": "./src/serve.ts"
   },
   "scripts": {
     "dev": "wrangler dev --port 8704 --inspector-port 9234 --persist-to ../../.wrangler-state",

@@ -68,15 +68,17 @@ export async function versionedMediaUrl(path: string): Promise<string> {
 
   const key = path.replace(/^\/media\//, '');
   try {
-    const res = await env.MEDIA_WORKER.fetch(`http://interne/api/media/item/${key}`);
-    if (!res.ok) {
-      console.error({ event: 'media.version_lookup_failed', key, status: res.status });
+    // `head()` R2 direct au lieu d'un aller-retour vers le media-worker : une
+    // invocation de Worker économisée par média distinct, sur un chemin qui
+    // n'avait besoin que d'un horodatage.
+    const meta = await env.MEDIA.head(key);
+    if (meta === null) {
+      console.error({ event: 'media.version_lookup_failed', key });
       // L'échec est mémoïsé lui aussi : sans ça, un média manquant référencé
       // vingt fois dans une page relance vingt appels voués à échouer.
       return remember(path, path);
     }
-    const { data } = (await res.json()) as { data: { uploaded: string } };
-    return remember(path, `${path}?v=${Date.parse(data.uploaded)}`);
+    return remember(path, `${path}?v=${meta.uploaded.getTime()}`);
   } catch (error: unknown) {
     console.error({ event: 'media.version_lookup_threw', key, error: String(error) });
     return remember(path, path);

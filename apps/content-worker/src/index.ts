@@ -539,7 +539,7 @@ const routes = app
 
   // -------------------------------- Nœuds ----------------------------------
   .get('/api/nodes', zValidator('query', listNodesQuerySchema), async (c) => {
-    const { type, term, all, limit, offset } = c.req.valid('query');
+    const { type, term, all, limit, offset, fields: projection } = c.req.valid('query');
     const db = drizzle(c.env.DB);
 
     const conditions = [];
@@ -554,10 +554,42 @@ const routes = app
       );
     }
 
+    // `fields=summary` : les colonnes lourdes ne sont ni lues ni transportées.
+    // La forme de la réponse reste identique (voir `listNodesQuerySchema`).
+    const summaryColumns = {
+      id: contentNodes.id,
+      title: contentNodes.title,
+      slug: contentNodes.slug,
+      contentType: contentNodes.contentType,
+      status: contentNodes.status,
+      createdAt: contentNodes.createdAt,
+      updatedAt: contentNodes.updatedAt,
+    };
+
+    const where = conditions.length > 0 ? and(...conditions) : undefined;
+
+    if (projection === 'summary') {
+      const rows = await db
+        .select(summaryColumns)
+        .from(contentNodes)
+        .where(where)
+        .orderBy(desc(contentNodes.createdAt))
+        .limit(limit)
+        .offset(offset);
+      const data = rows.map((n) => ({
+        ...n,
+        body: '',
+        fields: {} as Record<string, unknown>,
+        terms: [] as TermRow[],
+        paragraphs: [] as HydratedParagraph[],
+      }));
+      return c.json({ data });
+    }
+
     const rows = await db
       .select()
       .from(contentNodes)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .where(where)
       .orderBy(desc(contentNodes.createdAt))
       .limit(limit)
       .offset(offset);

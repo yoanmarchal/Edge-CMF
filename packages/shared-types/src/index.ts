@@ -235,6 +235,21 @@ export const listNodesQuerySchema = z.object({
   term: z.string().uuid().optional(),
   /** '1' = inclure les non-publiés (admin uniquement, jamais exposé au gateway) */
   all: z.literal('1').optional(),
+  /**
+   * `fields=summary` : n'embarque pas `body` ni les valeurs de champs.
+   *
+   * Les écrans de liste (accueil du site, tableau de contenu de l'admin)
+   * n'affichent que titre, slug, type et statut — mais recevaient le corps
+   * complet et le `fields_json` de chaque nœud. Sur vingt nœuds à contenu
+   * riche, c'est un payload et un `JSON.parse` inutiles à chaque rendu, donc
+   * du CPU pris sur les 10 ms du plan gratuit.
+   *
+   * La FORME de la réponse est inchangée (`body: ''`, `fields: {}`), comme
+   * `terms` et `paragraphs` sont déjà vides en mode liste : les consommateurs
+   * typés ne bougent pas, et le gateway public — qui n'envoie pas ce
+   * paramètre — continue de recevoir les nœuds complets.
+   */
+  fields: z.literal('summary').optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).default(0),
 });
@@ -288,6 +303,18 @@ export const jwtPayloadSchema = z.object({
   iat: z.number().int(),
 });
 export type JwtPayload = z.infer<typeof jwtPayloadSchema>;
+
+/**
+ * En-tête interne admin → auth-worker : identifiant d'un compte DÉJÀ
+ * authentifié par l'admin via Cloudflare Access (pas de JWT applicatif dans ce
+ * mode). L'auth-worker n'en tire que l'identité : le rôle est relu en base.
+ *
+ * Confiance accordée à l'appelant, comme pour `/access/resolve` : acceptable
+ * uniquement parce que l'auth-worker n'est joignable que par Service Binding
+ * (règle 3 de CLAUDE.md), et que l'admin construit cet en-tête lui-même au
+ * lieu de relayer celui du navigateur.
+ */
+export const VERIFIED_CALLER_HEADER = 'x-cmf-verified-caller';
 
 // ---------------------------------------------------------------------------
 // Médias (media-worker — stockage R2, métadonnées en customMetadata)

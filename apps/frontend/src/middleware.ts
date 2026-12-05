@@ -17,7 +17,6 @@ import { env, waitUntil } from 'cloudflare:workers';
 
 type Tag = 'content' | 'types' | 'taxonomy' | 'settings' | 'media';
 
-const ALL_TAGS: readonly Tag[] = ['content', 'types', 'taxonomy', 'settings', 'media'];
 
 /**
  * Tags dont dépend réellement une route.
@@ -74,26 +73,61 @@ function applySecurityHeaders(headers: Headers): void {
 }
 
 /**
- * Micro-cache des versions de tags en mémoire d'isolat (1 s) : les rafales de
- * requêtes ne paient les lectures KV qu'une fois par seconde. Fenêtre de
- * staleness négligeable — KV est lui-même éventuellement cohérent (~60 s
- * inter-POP en prod), et l'ETag redevient exact dès la seconde suivante.
+ * Micro-cache des versions de tags en mémoire d'isolat.
+ *
+ * La fenêtre est passée de 1 s à 30 s. Ça paraît beaucoup, ça ne l'est pas :
+ * KV est lui-même éventuellement cohérent sur ~60 s entre POP, et son
+ * `cacheTtl` minimum est de 30 s. Lire plus souvent que ça ne donne PAS de
+ * données plus fraîches — ça ne fait que consommer le quota.
+ *
+ * L'enjeu est réel sur le plan gratuit : 100 000 lectures KV par jour. Chaque
+ * isolat froid, dans chaque POP, repayait 5 lectures toutes les secondes. Ce
+ * plafond pouvait être atteint AVANT celui des requêtes Workers.
  */
-let versionCache: { versions: Map<Tag, string>; at: number } | null = null;
+const VERSION_TTL_MS = 30_000;
 
-async function tagVersions(): Promise<Map<Tag, string>> {
-  if (versionCache !== null && Date.now() - versionCache.at < 1000) return versionCache.versions;
-  const read = await Promise.all(ALL_TAGS.map((t) => env.CACHE_KV.get(`cache-tag:${t}`)));
-  const versions = new Map(ALL_TAGS.map((t, i): [Tag, string] => [t, read[i] ?? '0']));
-  versionCache = { versions, at: Date.now() };
-  return versions;
+/** Mémoïsation PAR TAG : une entrée fraîche n'est pas relue parce qu'une autre a expiré. */
+const versionCache = new Map<Tag, { value: string; at: number }>();
+
+/**
+ * Lit les versions des tags demandés — et EUX SEULS.
+ *
+ * Le code lisait les cinq tags à chaque fois, puis n'en gardait que ceux dont
+ * la route dépend. Sur le plan gratuit c'est le quota qui trinque : les
+ * lectures KV plafonnent à 100 000 par jour, et lire 5 clés par requête revient
+ * à consommer ce quota cinq fois plus vite que le quota de requêtes lui-même.
+ * L'accueil n'a besoin que de 2 tags, une page de contenu de 4.
+ *
+ * Alternative écartée : fusionner les cinq clés en une seule valeur JSON
+ * (1 lecture au lieu de 5). Le gain est plus net, mais l'écriture devient un
+ * lire-modifier-écrire : deux mutations concurrentes sur des tags différents
+ * pourraient s'écraser mutuellement. Perdre des invalidations est précisément
+ * le problème non résolu de ce projet (P1-2) — je n'ajoute pas une seconde
+ * façon de le déclencher pour économiser des lectures.
+ */
+async function tagVersions(tags: readonly Tag[]): Promise<Map<Tag, string>> {
+  const now = Date.now();
+  const stale = tags.filter((t) => {
+    const hit = versionCache.get(t);
+    return hit === undefined || now - hit.at >= VERSION_TTL_MS;
+  });
+
+  if (stale.length > 0) {
+    // `cacheTtl` demande à KV de garder la valeur dans le POP : lecture
+    // d'origine évitée pour les isolats qui se réveillent au même endroit.
+    const read = await Promise.all(
+      stale.map((t) => env.CACHE_KV.get(`cache-tag:${t}`, { cacheTtl: 300 })),
+    );
+    stale.forEach((t, i) => versionCache.set(t, { value: read[i] ?? '0', at: now }));
+  }
+
+  return new Map(tags.map((t): [Tag, string] => [t, versionCache.get(t)?.value ?? '0']));
 }
 
 async function signatureFor(pathname: string): Promise<string> {
-  const versions = await tagVersions();
-  return tagsForPath(pathname)
-    .map((t) => `${t}:${versions.get(t) ?? '0'}`)
-    .join('|');
+  const tags = tagsForPath(pathname);
+  const versions = await tagVersions(tags);
+  return tags.map((t) => `${t}:${versions.get(t) ?? '0'}`).join('|');
 }
 
 export const onRequest = defineMiddleware(async (context, next) => {

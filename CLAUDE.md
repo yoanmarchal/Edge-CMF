@@ -23,7 +23,7 @@ CMF headless 100 % Edge (alternative à Drupal) : monorepo npm workspaces, micro
 ```bash
 npm run dev                 # tout lancer (migrations locales + 6 process, ports 8701-8704, 4321, 4322)
 npm run typecheck           # TS strict sur tous les workspaces — DOIT passer avant tout commit
-npm test                    # tests dans workerd (content) + Node (media) — DOIT passer avant tout commit
+npm test                    # tests dans workerd (content, auth) + Node (media) — DOIT passer avant tout commit
 npm run build               # build all
 npm run db:migrate:local    # migrations D1 locales (content + users) → .wrangler-state/
 npm run dev:content|auth|media|gateway|front|admin   # process individuels

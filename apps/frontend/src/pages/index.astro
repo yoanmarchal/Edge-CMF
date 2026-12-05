@@ -5,7 +5,9 @@ import { contentClient } from '../lib/api';
 const client = contentClient();
 
 // Appel fortement typé : TypeScript sait exactement ce que contient `data`
-const res = await client.api.nodes.$get({ query: {} });
+// `fields=summary` : cette page n'affiche que titre, slug et type. Inutile de
+// transporter puis désérialiser le corps complet de chaque nœud.
+const res = await client.api.nodes.$get({ query: { fields: 'summary' } });
 const articles = res.ok ? (await res.json()).data : null;
 ---
 

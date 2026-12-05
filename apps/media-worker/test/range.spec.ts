@@ -6,7 +6,7 @@
  * remontait en erreur serveur.
  */
 import { describe, expect, it } from 'vitest';
-import { parseRange } from '../src/index';
+import { parseRange } from '../src/serve';
 
 const SIZE = 1000;
 

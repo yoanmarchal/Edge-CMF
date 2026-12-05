@@ -16,10 +16,21 @@ compatibility_flags = ["nodejs_compat"]
 binding = "CONTENT_WORKER"
 service = "content-worker"
 
-# Diffusion publique des médias R2 via /media/* (lecture seule).
-[[services]]
-binding = "MEDIA_WORKER"
-service = "media-worker"
+# Diffusion publique des médias : le bucket R2 est binder DIRECTEMENT ici, en
+# lecture seule, au lieu de reproxier vers media-worker.
+#
+# Pourquoi : `/media/*` coûtait DEUX invocations de Worker par fichier (le front
+# puis le media-worker via Service Binding), et autant pour chaque résolution de
+# version au rendu SSR. Sur le plan gratuit (100 000 requêtes/jour), les images
+# consommaient le budget deux fois plus vite que nécessaire.
+#
+# La logique de diffusion n'est pas dupliquée : elle vit dans
+# `@edge-cmf/media-worker/serve`, partagée par les deux consommateurs. Les
+# ÉCRITURES (upload, remplacement, suppression) restent l'apanage exclusif du
+# media-worker, appelé par l'admin — le front n'a aucun moyen de muter le bucket.
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "edge-cmf-media"
 
 # Lecture des tags de cache (page cache à la Drupal : ETag/304 + cache edge
 # du HTML, invalidés par les versions de tags écrites par les workers).

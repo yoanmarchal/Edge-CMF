@@ -7,6 +7,12 @@ name = "edge-cmf-admin"
 compatibility_date = "2025-06-01"
 compatibility_flags = ["nodejs_compat"]
 
+# L'admin ne doit être joignable que par son domaine — protégé par Cloudflare
+# Access le cas échéant (voir la section Access plus bas) — et jamais par
+# *.workers.dev, qui contournerait Access et rendrait les en-têtes `Cf-Access-*`
+# falsifiables.
+workers_dev = false
+
 # Service Bindings vers les mêmes micro-workers internes que le front
 # (cahier v3 §3). Latence < 2ms, aucun passage par le réseau HTTP public.
 [[services]]
@@ -20,6 +26,33 @@ service = "auth-worker"
 [[services]]
 binding = "MEDIA_WORKER"
 service = "media-worker"
+
+# ---------------------------------------------------------------------------
+# Cloudflare Access (optionnel) — authentification hors application.
+#
+# Sur le plan GRATUIT, la limite de 10 ms de CPU par requête rend la connexion
+# applicative impossible : PBKDF2 à 100 000 itérations est très au-dessus du
+# budget. Access déplace l'authentification en amont ; le Worker ne calcule
+# plus aucun hachage.
+#
+# Renseigner les DEUX variables pour activer le mode Access. Si l'une manque,
+# l'admin retombe sur l'authentification par cookie (comportement d'origine).
+# Le RBAC reste en base dans les deux cas : un utilisateur authentifié par
+# Access mais absent de la table `users` n'obtient aucun droit.
+#
+#   CF_ACCESS_TEAM_DOMAIN = "mon-org"        # → mon-org.cloudflareaccess.com
+#   CF_ACCESS_AUD         = "<tag AUD de l'application Access>"
+#
+# ⚠️ INDISPENSABLE en mode Access : `workers_dev = false` (ci-dessous), sinon
+# l'URL *.workers.dev reste joignable et contourne Access entièrement — les
+# en-têtes `Cf-Access-*` étant alors falsifiables par n'importe qui.
+# ---------------------------------------------------------------------------
+# [vars]
+# CF_ACCESS_TEAM_DOMAIN = ""
+# CF_ACCESS_AUD = ""
+#
+# `workers_dev = false` est déclaré EN TÊTE de ce fichier : en TOML, une clé
+# posée ici serait rattachée au dernier `[[services]]` au lieu du niveau racine.
 
 # ---------------------------------------------------------------------------
 # Workers Logs — désactivé par défaut chez Cloudflare, donc à activer

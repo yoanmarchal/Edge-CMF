@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { z } from 'zod';
 import { sign, verify } from 'hono/jwt';
 import { drizzle } from 'drizzle-orm/d1';
 import { asc, count, eq } from 'drizzle-orm';
@@ -12,6 +13,7 @@ import {
   roleEnum,
   reportServerError,
   serverErrorMessage,
+  VERIFIED_CALLER_HEADER,
   type UserContext,
 } from '@edge-cmf/shared-types';
 import { users } from './schema';
@@ -71,6 +73,47 @@ async function extractUser(
   }
 }
 
+/**
+ * Identifie l'appelant des routes de gestion des comptes.
+ *
+ * Deux formes, selon le mode d'authentification de l'admin :
+ *
+ * 1. `Authorization: Bearer <jwt>` — connexion applicative. Chemin d'origine.
+ * 2. `x-cmf-verified-caller: <id>` — Cloudflare Access. L'admin a déjà vérifié
+ *    l'assertion Access signée et résolu le compte ; il n'existe pas de JWT
+ *    applicatif à présenter. On fait confiance à l'IDENTITÉ transmise (même
+ *    contrat que `/access/resolve` : l'auth-worker n'est joignable que par
+ *    Service Binding), mais pas au rôle : il est relu en base, si bien qu'un
+ *    compte rétrogradé ou supprimé perd ses droits immédiatement.
+ *
+ * Le JWT est prioritaire : un appel qui porte les deux est traité comme une
+ * connexion applicative, jamais l'inverse.
+ */
+async function resolveCaller(
+  header: (name: string) => string | undefined,
+  env: Bindings,
+): Promise<UserContext | null> {
+  const authorization = header('Authorization');
+  if (authorization !== undefined) return extractUser(authorization, env.JWT_SECRET);
+
+  const id = z.string().uuid().safeParse(header(VERIFIED_CALLER_HEADER));
+  if (!id.success) return null;
+
+  const [current] = await drizzle(env.DB)
+    .select({ id: users.id, email: users.email, role: users.role })
+    .from(users)
+    .where(eq(users.id, id.data))
+    .limit(1);
+  if (current === undefined) return null;
+
+  const role = roleEnum.safeParse(current.role);
+  if (!role.success) {
+    console.error({ event: 'auth.unknown_role', sub: current.id, role: current.role });
+    return null;
+  }
+  return { sub: current.id, email: current.email, role: role.data };
+}
+
 // ---------------------------------------------------------------------------
 // Routes chaînées : exportées pour le client RPC (hono/client)
 // ---------------------------------------------------------------------------
@@ -81,7 +124,7 @@ const routes = app
    * pour créer le tout premier compte admin.
    */
   .post('/register', zValidator('json', registerSchema), async (c) => {
-    const caller = await extractUser(c.req.header('Authorization'), c.env.JWT_SECRET);
+    const caller = await resolveCaller((n) => c.req.header(n), c.env);
     const { email, password, role } = c.req.valid('json');
     const db = drizzle(c.env.DB);
 
@@ -233,9 +276,41 @@ const routes = app
     return c.json({ success: true as const, user });
   })
 
+  /**
+   * Résolution d'un e-mail vers son compte — support de Cloudflare Access.
+   *
+   * Quand l'admin est placé derrière Access, l'AUTHENTIFICATION est faite en
+   * amont (assertion JWT signée, vérifiée dans `admin/src/lib/access.ts`) et
+   * aucun mot de passe n'est calculé — ce qui est la seule façon de tenir dans
+   * les 10 ms de CPU du plan gratuit, PBKDF2 étant hors budget.
+   *
+   * Mais l'AUTORISATION reste ici : cette route dit quel rôle porte l'e-mail
+   * présenté, et renvoie 404 s'il n'existe pas de compte. Un utilisateur
+   * authentifié par Access mais absent de la base n'obtient donc aucun droit.
+   *
+   * Cette route ne vérifie PAS d'identité : elle fait confiance à son appelant.
+   * C'est acceptable parce que l'auth-worker est strictement interne — pas de
+   * `[routes]`, `workers_dev = false` (règle 3 de CLAUDE.md) — et donc joignable
+   * uniquement par Service Binding. Si cette invariant tombait, cette route
+   * deviendrait une fuite d'annuaire : ne l'exposez jamais.
+   */
+  .post('/access/resolve', zValidator('json', z.object({ email: z.string().email() })), async (c) => {
+    const { email } = c.req.valid('json');
+    const db = drizzle(c.env.DB);
+    const [user] = await db
+      .select({ id: users.id, email: users.email, role: users.role })
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
+    if (user === undefined) {
+      return c.json({ success: false as const, error: 'Compte inconnu' }, 404);
+    }
+    return c.json({ success: true as const, user });
+  })
+
   /** Liste des utilisateurs (admin uniquement). */
   .get('/users', async (c) => {
-    const caller = await extractUser(c.req.header('Authorization'), c.env.JWT_SECRET);
+    const caller = await resolveCaller((n) => c.req.header(n), c.env);
     if (caller?.role !== 'admin') {
       return c.json({ success: false as const, error: 'Non autorisé' }, 403);
     }
@@ -253,7 +328,7 @@ const routes = app
     zValidator('param', idParamSchema),
     zValidator('json', updateRoleSchema),
     async (c) => {
-      const caller = await extractUser(c.req.header('Authorization'), c.env.JWT_SECRET);
+      const caller = await resolveCaller((n) => c.req.header(n), c.env);
       if (caller?.role !== 'admin') {
         return c.json({ success: false as const, error: 'Non autorisé' }, 403);
       }
@@ -277,7 +352,7 @@ const routes = app
 
   /** Suppression d'utilisateur (admin uniquement, pas soi-même). */
   .delete('/users/:id', zValidator('param', idParamSchema), async (c) => {
-    const caller = await extractUser(c.req.header('Authorization'), c.env.JWT_SECRET);
+    const caller = await resolveCaller((n) => c.req.header(n), c.env);
     if (caller?.role !== 'admin') {
       return c.json({ success: false as const, error: 'Non autorisé' }, 403);
     }

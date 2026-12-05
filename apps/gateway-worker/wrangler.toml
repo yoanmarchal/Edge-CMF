@@ -42,7 +42,7 @@ service = "content-worker"
 # que quoi que ce soit ne parte.
 [[kv_namespaces]]
 binding = "API_KEYS"
-id = "REMPLACER_PAR_ID_KV_API_KEYS"
+id = "698de7848517460a8b90e542b63d3768"
 
 # Même namespace KV que le content-worker (version de cache partagée)
 [[kv_namespaces]]

@@ -21,7 +21,7 @@ export const GET = read('admin', async ({ url }) => {
 });
 
 export const PUT: APIRoute = async ({ request, cookies }) => {
-  const auth = await requireApiSession(cookies, { adminOnly: true });
+  const auth = await requireApiSession(cookies, request, { adminOnly: true });
   if (auth instanceof Response) return auth;
 
   const parsed = z

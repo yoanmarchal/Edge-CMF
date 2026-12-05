@@ -8,7 +8,7 @@ import { requireApiSession } from '../../../../lib/session';
  * sont repropagés pour bénéficier du cache navigateur et du seek vidéo.
  */
 export const GET: APIRoute = async ({ params, cookies, request }) => {
-  const auth = await requireApiSession(cookies);
+  const auth = await requireApiSession(cookies, request);
   if (auth instanceof Response) return auth;
 
   const key = params.key;
