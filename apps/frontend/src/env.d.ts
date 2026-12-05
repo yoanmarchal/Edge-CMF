@@ -100,5 +100,11 @@ declare module 'cloudflare:workers' {
 declare namespace App {
   interface Locals {
     activeTheme?: string;
+    /**
+     * Version du tag `media` utilisée dans la signature de la page. Sert de
+     * génération au cache des URLs `?v=` (`media-versions.ts`) : la page et ses
+     * URLs de médias sont toujours calculées sur la même version.
+     */
+    mediaVersion?: string;
   }
 }

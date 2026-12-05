@@ -164,10 +164,12 @@ const EDGE_CACHE_CONTROL = 'public, s-maxage=60';
  */
 const CACHEABLE_STATUSES: ReadonlySet<number> = new Set([200, 404]);
 
-async function signatureFor(pathname: string): Promise<string> {
+async function signatureFor(
+  pathname: string,
+): Promise<{ signature: string; versions: Map<Tag, string> }> {
   const tags = tagsForPath(pathname);
   const versions = await tagVersions(tags);
-  return tags.map((t) => `${t}:${versions.get(t) ?? '0'}`).join('|');
+  return { signature: tags.map((t) => `${t}:${versions.get(t) ?? '0'}`).join('|'), versions };
 }
 
 export const onRequest = defineMiddleware(async (context, next) => {
@@ -178,7 +180,13 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return next();
   }
 
-  const signature = await signatureFor(url.pathname);
+  const { signature, versions } = await signatureFor(url.pathname);
+  // La version du tag `media` qui entre dans la signature de CETTE page est
+  // transmise au rendu : les URLs `?v=` sont mémoïsées par version (voir
+  // `media-versions.ts`). Une page rendue sous une nouvelle signature ne peut
+  // donc plus réutiliser un `?v=` résolu sous l'ancienne.
+  const mediaVersion = versions.get('media');
+  if (mediaVersion !== undefined) context.locals.mediaVersion = mediaVersion;
   // Le chemin entre dans l'ETag. Sans lui, toutes les pages du site
   // partageaient le MÊME ETag : le navigateur indexant par URL, ça
   // fonctionnait — mais tout intermédiaire qui déduplique par ETag se

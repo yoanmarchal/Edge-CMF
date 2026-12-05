@@ -37,7 +37,7 @@ const fieldEntries = Object.entries(node.fields);
 await versionedMediaUrls([
   ...collectMediaPaths(node.fields),
   ...node.paragraphs.flatMap((p) => collectMediaPaths(p.fields)),
-]);
+], Astro.locals.mediaVersion);
 ---
 
 <Base title={node.title}>

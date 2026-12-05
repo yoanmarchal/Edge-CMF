@@ -32,7 +32,7 @@ type Rendered =
 const rendered: Rendered[] = await Promise.all(
   items.map(async (item): Promise<Rendered> => {
     if (isMedia(item)) {
-      const href = await versionedMediaUrl(item);
+      const href = await versionedMediaUrl(item, Astro.locals.mediaVersion);
       return IMAGE_RE.test(item) ? { kind: 'image', href } : { kind: 'file', href };
     }
     return { kind: 'text', text: String(item) };

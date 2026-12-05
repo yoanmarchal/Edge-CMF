@@ -169,6 +169,12 @@ app.use('/v1/*', async (c, next) => {
   const cached = await caches.default.match(cacheKey);
   if (cached !== undefined) {
     c.res = new Response(cached.body, cached);
+    // Le `s-maxage=60` stocké ne règle que ce cache edge interne. Il sortait
+    // pourtant sur un HIT et pas sur un MISS : un CDN ou un proxy en aval
+    // pouvait alors garder la réponse 60 s de plus, au-delà de l'invalidation
+    // par tags — et seulement une fois sur deux. Même correctif que le
+    // content-worker (P0-3).
+    c.res.headers.delete('Cache-Control');
     c.res.headers.set('X-Edge-Cache', 'HIT');
     return;
   }

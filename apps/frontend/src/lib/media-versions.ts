@@ -37,6 +37,23 @@ import { env } from 'cloudflare:workers';
  *
  * La fenêtre est volontairement courte : un remplacement de média doit se voir
  * vite. Elle borne le retard, elle ne l'annule pas.
+ *
+ * ## Génération : la version du tag `media`
+ *
+ * Les entrées sont indexées par la version du tag `media` QUI ENTRE DANS LA
+ * SIGNATURE DE LA PAGE (posée par le middleware dans `Astro.locals`). Sans
+ * ça, ce cache et celui des versions de tags expiraient indépendamment :
+ * une page pouvait être rendue sous la NOUVELLE signature (donc mise en cache
+ * et dotée d'un nouvel ETag) tout en émettant l'ANCIEN `?v=` — et comme les
+ * URLs versionnées sont `immutable`, les navigateurs gardaient l'ancienne
+ * image jusqu'à la modification de média suivante.
+ *
+ * Avec la génération dans la clé, c'est impossible par construction : le
+ * media-worker fait avancer le tag APRÈS l'écriture R2, donc toute résolution
+ * faite sous la nouvelle version lit le nouveau fichier.
+ *
+ * Sans génération connue (route hors middleware), pas de mémoïsation : on lit
+ * R2 à chaque fois plutôt que de risquer un `?v=` périmé.
  */
 
 const TTL_MS = 30_000;
@@ -51,9 +68,11 @@ const cache = new Map<string, Entry>();
 /** Empêche l'isolat de retenir indéfiniment les clés d'un gros catalogue. */
 const MAX_ENTRIES = 500;
 
-function remember(path: string, url: string): string {
+function remember(cacheKey: string | null, url: string): string {
+  if (cacheKey === null) return url;
+  // Vider d'un bloc évacue aussi les entrées des générations passées.
   if (cache.size >= MAX_ENTRIES) cache.clear();
-  cache.set(path, { url, at: Date.now() });
+  cache.set(cacheKey, { url, at: Date.now() });
   return url;
 }
 
@@ -62,8 +81,12 @@ function remember(path: string, url: string): string {
  * Repli sur le chemin nu si le média a disparu : une image cassée vaut mieux
  * qu'une page cassée, mais l'incohérence part dans les journaux.
  */
-export async function versionedMediaUrl(path: string): Promise<string> {
-  const hit = cache.get(path);
+export async function versionedMediaUrl(
+  path: string,
+  generation: string | undefined,
+): Promise<string> {
+  const cacheKey = generation !== undefined ? `${generation}|${path}` : null;
+  const hit = cacheKey !== null ? cache.get(cacheKey) : undefined;
   if (hit !== undefined && Date.now() - hit.at < TTL_MS) return hit.url;
 
   const key = path.replace(/^\/media\//, '');
@@ -76,12 +99,12 @@ export async function versionedMediaUrl(path: string): Promise<string> {
       console.error({ event: 'media.version_lookup_failed', key });
       // L'échec est mémoïsé lui aussi : sans ça, un média manquant référencé
       // vingt fois dans une page relance vingt appels voués à échouer.
-      return remember(path, path);
+      return remember(cacheKey, path);
     }
-    return remember(path, `${path}?v=${meta.uploaded.getTime()}`);
+    return remember(cacheKey, `${path}?v=${meta.uploaded.getTime()}`);
   } catch (error: unknown) {
     console.error({ event: 'media.version_lookup_threw', key, error: String(error) });
-    return remember(path, path);
+    return remember(cacheKey, path);
   }
 }
 
@@ -92,9 +115,12 @@ export async function versionedMediaUrl(path: string): Promise<string> {
  * seule résolution — `Promise.all` sur la liste brute en aurait lancé vingt en
  * parallèle avant que la première ne peuple le cache.
  */
-export async function versionedMediaUrls(paths: readonly string[]): Promise<Map<string, string>> {
+export async function versionedMediaUrls(
+  paths: readonly string[],
+  generation: string | undefined,
+): Promise<Map<string, string>> {
   const unique = [...new Set(paths)];
-  const resolved = await Promise.all(unique.map(versionedMediaUrl));
+  const resolved = await Promise.all(unique.map((p) => versionedMediaUrl(p, generation)));
   return new Map(unique.map((p, i) => [p, resolved[i] ?? p]));
 }
 
