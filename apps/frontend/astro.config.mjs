@@ -23,10 +23,10 @@ export default defineConfig({
     // sharp n'existe pas dans le runtime Workers : optimisation des images
     // au build uniquement (supprime sharp du bundle serveur)
     imageService: 'compile',
-    auxiliaryWorkers: [
-      { configPath: '../content-worker/wrangler.toml' },
-      { configPath: '../media-worker/wrangler.toml' },
-    ],
+    // Pas de media-worker ici : le front lit le bucket R2 directement (binding
+    // `MEDIA`, lecture seule) et le stockage R2 local est partagé via
+    // `persistState`. Les médias uploadés depuis l'admin restent donc visibles.
+    auxiliaryWorkers: [{ configPath: '../content-worker/wrangler.toml' }],
     persistState: { path: '../../.wrangler-state' },
   }),
 });

@@ -161,7 +161,12 @@ export async function serveMediaObject(
   );
   const cached = await cache.match(cacheKey);
   if (cached !== undefined) {
-    const hit = new Response(cached.body, cached);
+    // En-têtes recalculés pour CETTE requête, pas ceux stockés : la clé de cache
+    // ignore `?v=`, donc l'entrée a pu être écrite par une requête versionnée
+    // (`immutable`) ou non. Reprendre ses en-têtes servait `immutable` à une
+    // URL non versionnée — un fichier remplacé restait alors périmé un an dans
+    // les navigateurs.
+    const hit = new Response(cached.body, { status: 200, headers });
     hit.headers.set('accept-ranges', 'bytes');
     hit.headers.set('x-media-cache', 'hit');
     return hit;
